@@ -26,6 +26,8 @@ LOG="$LOG_DIR/renew.log"
 DERIVED="$PROJECT_DIR/build/auto"
 APP="$DERIVED/Build/Products/Debug-iphoneos/Klappuhr.app"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+XCODE_PROJECT="$PROJECT_DIR/Klappuhr.xcodeproj"
+PROFILES_NEEDED=2                              # profiles to fetch (app + widget)
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$STATE_DIR" "$LOG_DIR"
@@ -92,10 +94,42 @@ for p in "$PROFILES_DIR"/*.mobileprovision(N); do
     fi
 done
 
+# ---------------------------------------------------------------- 2b) Let Xcode fetch new profiles
+# Since Xcode 27, xcodebuild no longer sees the Apple account that is signed in to
+# Xcode and fails with "No Accounts". Xcode itself still fetches fresh profiles as
+# soon as it opens the project (or notices that a profile it needs is gone). So open
+# the project in Xcode (in the background), wait until the new profiles have arrived,
+# and then build with them.
+fresh_profiles() {  # number of profiles for this app that are valid for 6+ more days
+    local n=0 p exp
+    for p in "$PROFILES_DIR"/*.mobileprovision(N); do
+        security cms -D -i "$p" 2>/dev/null | grep -q "$BUNDLE_ID" || continue
+        exp=$(profile_expiry "$p") || continue
+        (( exp > $(now) + 6 * 86400 )) && n=$(( n + 1 ))
+    done
+    print $n
+}
+
+if (( $(fresh_profiles) < PROFILES_NEEDED )); then
+    # No AppleScript here: controlling Xcode would ask for permission, and at night
+    # nobody would answer. Xcode simply stays open afterwards.
+    log "Opening the project in Xcode so it fetches new profiles …"
+    open -g -a Xcode "$XCODE_PROJECT"
+    for i in {1..18}; do                          # wait up to 3 minutes
+        (( $(fresh_profiles) >= PROFILES_NEEDED )) && break
+        sleep 10
+    done
+    if (( $(fresh_profiles) >= PROFILES_NEEDED )); then
+        log "Xcode fetched new profiles."
+    else
+        log "Xcode fetched no new profiles within 3 minutes, building anyway."
+    fi
+fi
+
 # ---------------------------------------------------------------- 3) Build
 build_app() {
     xcodebuild \
-        -project "$PROJECT_DIR/Klappuhr.xcodeproj" \
+        -project "$XCODE_PROJECT" \
         -scheme Klappuhr \
         -configuration Debug \
         -destination 'generic/platform=iOS' \
